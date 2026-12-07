@@ -7,11 +7,13 @@ export const getDatabaseSSLConfig = () => {
 
 // Extract database configuration from environment variables
 export const getDatabaseConfig = (): Record<string, any> => {
-    // Prefer TEST_DATABASE_URL when set so every module that resolves `@/db`
-    // (sync models, server functions) talks to the same database the test
-    // fixtures seed — mirrors the integration setup's precedence.
-    const databaseUrl =
-        process.env.TEST_DATABASE_URL || process.env.DATABASE_URL;
+    // Use TEST_DATABASE_URL only when running under a test runner (vitest sets
+    // NODE_ENV=test and VITEST=1). This prevents the dev server from picking
+    // up TEST_DATABASE_URL from .env and silently pointing at the test db.
+    const isTestRun = process.env.NODE_ENV === "test" || process.env.VITEST;
+    const databaseUrl = isTestRun
+        ? process.env.TEST_DATABASE_URL || process.env.DATABASE_URL
+        : process.env.DATABASE_URL;
     const databaseUrlAzure = process.env.AZURE_POSTGRESQL_CONNECTIONSTRING;
     let pgHost: string;
     let pgPort: string = process.env.DB_PORT || "5432";
