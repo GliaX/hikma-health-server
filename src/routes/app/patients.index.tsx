@@ -996,10 +996,14 @@ function RouteComponent() {
                 {fields?.map((field) =>
                   field.baseField ? (
                     <TableCell className="px-6" key={field.id}>
-                      {PatientRegistrationForm.renderFieldValue(
-                        field,
-                        patient[field.column as keyof typeof patient],
-                      )}
+                      {field.column === "primary_clinic_id"
+                        ? clinics.find(
+                            (c) => c.id === patient[field.column as keyof typeof patient],
+                          )?.name ?? String(patient[field.column as keyof typeof patient] ?? "")
+                        : PatientRegistrationForm.renderFieldValue(
+                            field,
+                            patient[field.column as keyof typeof patient],
+                          )}
                     </TableCell>
                   ) : (
                     <TableCell className="px-6" key={field.id}>
