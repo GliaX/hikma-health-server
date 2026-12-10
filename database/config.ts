@@ -90,7 +90,10 @@ const buildSslOption = (
 //   3. AZURE_POSTGRESQL_CONNECTIONSTRING
 //   4. DB_HOST / DB_NAME / DB_USER / DB_PASSWORD (last-resort fallback)
 export const getDatabaseConfig = (): Record<string, any> => {
-  const isTestEnv = process.env.NODE_ENV === "test";
+  // VITEST is set by the vitest runner itself; honoring it here means a test
+  // run with an overridden NODE_ENV still lands on TEST_DATABASE_URL, never on
+  // the dev database. (from GliaX db-config)
+  const isTestEnv = process.env.NODE_ENV === "test" || process.env.VITEST;
   const databaseUrl =
     (isTestEnv && process.env.TEST_DATABASE_URL) || process.env.DATABASE_URL;
   const databaseUrlAzure = process.env.AZURE_POSTGRESQL_CONNECTIONSTRING;
@@ -115,8 +118,11 @@ export const getDatabaseConfig = (): Record<string, any> => {
     pgHost = dburl.hostname;
     pgPort = dburl.port ? dburl.port : "5432";
     pgDb = dburl.pathname.replace(/(^\/)/g, "");
-    pgUser = dburl.username;
-    pgPassword = dburl.password;
+    // URL fields are percent-encoded; decode so credentials containing
+    // reserved characters (@, :, /) reach pg as their literal values.
+    // (from GliaX db-config)
+    pgUser = decodeURIComponent(dburl.username);
+    pgPassword = decodeURIComponent(dburl.password);
 
     for (let [k, v] of dburl.searchParams.entries()) {
       try {
