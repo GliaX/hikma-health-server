@@ -38,6 +38,8 @@ import type User from "@/models/user";
 import type { Pagination } from "@/lib/server-functions/builders";
 import { PatientVitalsCard } from "@/components/patient/PatientVitalsCard";
 import { RecentVisitsList } from "@/components/patient/RecentVisitsList";
+import { CreateVisitDialog } from "@/components/patient/CreateVisitDialog";
+import { getCurrentUser } from "@/lib/server-functions/auth";
 import { PrescriptionsList } from "@/components/patient/PrescriptionsList";
 import { PatientProblemsList } from "@/components/patient/PatientProblemsList";
 import { parseCivilDate } from "@/lib/utils";
@@ -212,6 +214,16 @@ function RouteComponent() {
   const [visits, setVisits] = useState(initialVisits);
   const [visitsPag, setVisitsPag] = useState(initialVisitsPag);
   const [visitsLoading, setVisitsLoading] = useState(false);
+
+  const [currentUser, setCurrentUser] = useState<Awaited<
+    ReturnType<typeof getCurrentUser>
+  > | null>(null);
+
+  useEffect(() => {
+    getCurrentUser()
+      .then(setCurrentUser)
+      .catch(() => setCurrentUser(null));
+  }, []);
 
   const [prescriptions, setPrescriptions] = useState(initialPrescriptions);
   const [rxPag, setRxPag] = useState(initialRxPag);
@@ -481,6 +493,15 @@ function RouteComponent() {
             pagination={visitsPag}
             onPageChange={handleVisitsPageChange}
             loading={visitsLoading}
+            headerAction={
+              <CreateVisitDialog
+                patientId={patientId}
+                clinicId={currentUser?.clinic_id ?? null}
+                providerId={currentUser?.id ?? ""}
+                providerName={currentUser?.name ?? ""}
+                onVisitCreated={() => handleVisitsPageChange(0)}
+              />
+            }
           />
         </TabsContent>
 
