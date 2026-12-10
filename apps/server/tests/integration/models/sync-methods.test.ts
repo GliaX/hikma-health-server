@@ -68,6 +68,34 @@ const insertUser = async (clinicId: string) => {
       deleted_at: null,
     })
     .execute();
+  // User callers are clinic-scoped by can_view_history / can_edit_records, so
+  // grant the test user provider-level permissions (mirrors the rows
+  // User.API.create writes in production).
+  const permissionId = uuidV1();
+  createdIds.permissions.push(permissionId);
+  await testDb
+    .insertInto("user_clinic_permissions")
+    .values({
+      id: permissionId,
+      user_id: id,
+      clinic_id: clinicId,
+      can_register_patients: true,
+      can_view_history: true,
+      can_edit_records: true,
+      can_delete_records: false,
+      is_clinic_admin: false,
+      can_edit_other_provider_event: false,
+      can_download_patient_reports: true,
+      can_prescribe_medications: true,
+      can_dispense_medications: false,
+      can_delete_patient_visits: false,
+      can_delete_patient_records: false,
+      created_by: null,
+      last_modified_by: null,
+      created_at: sql`now()`,
+      updated_at: sql`now()`,
+    } as any)
+    .execute();
   return id;
 };
 
@@ -223,8 +251,16 @@ describe("Sync.getDeltaRecords (integration)", () => {
     const userId = await insertUser(clinicId);
     const caller = makeMobileCaller(userId, clinicId);
 
+    // insertUser already granted (userId, clinicId) with fresh timestamps;
+    // the primary key is (user_id, clinic_id), so replace that row with the
+    // 30-day-old one this test needs.
     const permissionId = uuidV1();
     createdIds.permissions.push(permissionId);
+    await testDb
+      .deleteFrom("user_clinic_permissions")
+      .where("user_id", "=", userId)
+      .where("clinic_id", "=", clinicId)
+      .execute();
     await testDb
       .insertInto("user_clinic_permissions")
       .values({
@@ -232,9 +268,10 @@ describe("Sync.getDeltaRecords (integration)", () => {
         user_id: userId,
         clinic_id: clinicId,
         can_register_patients: true,
+        can_view_history: true,
         created_at: sql`now() - interval '30 days'`,
         updated_at: sql`now() - interval '30 days'`,
-      })
+      } as any)
       .execute();
 
     const configKey = `sync-watermark-test-${permissionId}`;

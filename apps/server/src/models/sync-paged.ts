@@ -1,8 +1,9 @@
 import { TRPCError } from "@trpc/server";
 import { sql } from "kysely";
 import db from "@/db";
-import type Device from "./device";
+import type Device from "@/models/device";
 import type { RequestCaller } from "@/types";
+import UserClinicPermissions from "@/models/user-clinic-permissions";
 import {
   resolveEntitiesForPeer,
   applyClinicScope,
@@ -282,8 +283,10 @@ export const AUX_DELIVERY_NAMES: readonly string[] = AUX_TABLES.map(
  */
 async function fetchAuxTables(args: {
   clinicIds: string[] | null;
+  includeNullClinic: boolean;
+  ownPermissionsUserId: string | null;
 }): Promise<{ changes: DeltaPage["changes"]; counts: Record<string, number> }> {
-  const { clinicIds } = args;
+  const { clinicIds, includeNullClinic, ownPermissionsUserId } = args;
 
   const changes: DeltaPage["changes"] = {};
   const counts: Record<string, number> = {};
@@ -295,10 +298,20 @@ async function fetchAuxTables(args: {
     // `CLINIC_ARRAY_TABLES`: its semantics invert event_forms' (null = all
     // clinics, [] = none), so that jsonb branch would read "scoped to no clinic"
     // as "global". Devices scope these rows on read instead.
+    let query = db.selectFrom(table as any).selectAll();
+    // User callers only ever receive their OWN permission rows.
+    if (table === "user_clinic_permissions" && ownPermissionsUserId) {
+      query = (query as any).where(
+        "user_id",
+        "=",
+        ownPermissionsUserId,
+      ) as typeof query;
+    }
     const rows = (await applyClinicScope(
-      db.selectFrom(table as any).selectAll(),
+      query,
       table,
       clinicIds,
+      includeNullClinic,
     ).execute()) as Record<string, any>[];
 
     if (rows.length === 0) continue;
@@ -371,8 +384,19 @@ async function fetchBucket(args: {
   limit: number;
   clinicIds: string[] | null;
   peerType: Device.DeviceTypeT;
+  includeNullClinic?: boolean;
 }): Promise<Record<string, any>[]> {
-  const { entity, bucket, since, ts, key, limit, clinicIds, peerType } = args;
+  const {
+    entity,
+    bucket,
+    since,
+    ts,
+    key,
+    limit,
+    clinicIds,
+    peerType,
+    includeNullClinic = false,
+  } = args;
   const table = entity.Table.name;
   const sortCol = SORT_COLUMN[bucket];
   const from = lowerBound(since, ts, table, bucket);
@@ -467,7 +491,7 @@ async function fetchBucket(args: {
     );
   }
 
-  q = applyClinicScope(q, table, clinicIds)
+  q = applyClinicScope(q, table, clinicIds, includeNullClinic)
     .orderBy(sortCol)
     .orderBy("id")
     .limit(limit);
@@ -521,7 +545,19 @@ export async function getDeltaPage(args: {
   const clinicIds: string[] | null =
     peerType === "sync_hub" && "device" in caller
       ? ((caller.device.clinic_ids as unknown as string[]) ?? null)
-      : null;
+      : "user" in caller
+        ? await UserClinicPermissions.API.getClinicIdsWithPermission(
+            (caller as { user: { id: string } }).user.id,
+            "can_view_history",
+          )
+        : null;
+
+  // User peers also receive records with no clinic assignment; hubs keep
+  // the strict clinic filter.
+  const includeNullClinic = !(peerType === "sync_hub" && "device" in caller);
+  // User callers only ever receive their OWN permission rows.
+  const ownPermissionsUserId: string | null =
+    "user" in caller ? (caller as { user: { id: string } }).user.id : null;
 
   const pos: PageCursor = cursor
     ? decodeCursor(cursor, entities.length)
@@ -571,6 +607,7 @@ export async function getDeltaPage(args: {
       limit: pageRows + 1,
       clinicIds,
       peerType,
+      includeNullClinic,
     });
     const hasMoreBeyondPage = probed.length > pageRows;
     const candidates = probed.slice(0, pageRows);
@@ -626,7 +663,7 @@ export async function getDeltaPage(args: {
   // The entity walk is done, so this is the last page — the only one that may
   // carry the unpaged auxiliary tables. Any earlier page would repeat them once
   // per page. See AUX_TABLES.
-  const aux = await fetchAuxTables({ clinicIds });
+  const aux = await fetchAuxTables({ clinicIds, includeNullClinic, ownPermissionsUserId });
   for (const [table, bucket] of Object.entries(aux.changes)) {
     changes[table] = bucket;
   }

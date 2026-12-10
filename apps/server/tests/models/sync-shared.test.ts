@@ -58,10 +58,10 @@ describe("applyClinicScope", () => {
     expect(q.calls).toHaveLength(0);
   });
 
-  it("returns the query untouched for an empty clinic list", () => {
+  it("fails closed for an empty clinic list (no clinic access → no rows)", () => {
     const q = spy();
     applyClinicScope(q, "visits", []);
-    expect(q.calls).toHaveLength(0);
+    expect(q.calls).toHaveLength(1);
   });
 
   it("filters clinics by id directly", () => {
@@ -76,9 +76,15 @@ describe("applyClinicScope", () => {
     expect(q.calls[0]).toEqual([CLINIC_COLUMN_BY_TABLE.visits, "in", ["c1"]]);
   });
 
-  it("leaves tables with no clinic association unfiltered", () => {
+  it("scopes events through their patient's primary clinic", () => {
     const q = spy();
     applyClinicScope(q, "events", ["c1"]);
+    expect(q.calls).toHaveLength(1);
+  });
+
+  it("leaves tables with no clinic association unfiltered", () => {
+    const q = spy();
+    applyClinicScope(q, "drug_catalogue", ["c1"]);
     expect(q.calls).toHaveLength(0);
   });
 });

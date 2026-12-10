@@ -144,12 +144,14 @@ let sharedAt: string;
 const seeded: string[] = [];
 let seededPermissionId: string;
 let seededClinicId: string;
+let seededUserId: string;
 let caller: RequestCaller;
 
 beforeAll(async () => {
   const clinicId = await insertClinic();
   const userId = await insertUser(clinicId);
   seededClinicId = clinicId;
+  seededUserId = userId;
   caller = makeMobileCaller(userId, clinicId);
 
   sinceMark = Date.now();
@@ -161,6 +163,12 @@ beforeAll(async () => {
   }
 
   seededPermissionId = await insertPermission(userId, clinicId, sharedAt);
+
+  // The paged pull excludes rows newer than its snapshot (mid-backfill writes
+  // are picked up by the client's next sync, by design). The sequential
+  // fixtures carry timestamps up to `sinceMark + 100ms`, so wait until the
+  // clock is safely past all of them before any test drains.
+  await new Promise((r) => setTimeout(r, 150));
 });
 
 afterAll(async () => {
@@ -228,7 +236,8 @@ describe("getDeltaPage against a real database", () => {
 
   it("returns every seeded patient", async () => {
     const { seen } = await drain(3);
-    for (const id of seeded) expect(seen).toContain(id);
+    const missing = seeded.filter((id) => !seen.includes(id));
+    expect(missing).toEqual([]);
   });
 
   // The five patients sharing SHARED_AT cannot be separated by timestamp
@@ -349,16 +358,22 @@ describe("getDeltaPage against a real database", () => {
   // and one carries NULL timestamps — the shape a bounded comparison drops
   // silently.
   it("delivers auxiliary rows older than the watermark, NULL timestamps included", async () => {
-    // The primary key is (user_id, clinic_id), so each row needs its own user.
-    const addPermission = async (timestamps: Record<string, unknown>) => {
+    // User callers only ever receive their OWN permission rows, so the rows
+    // must be owned by the caller's user.
+    // The primary key is (user_id, clinic_id), so a row can be re-seeded for
+    // another clinic the caller can see.
+    const addPermission = async (
+      timestamps: Record<string, unknown>,
+      clinicId: string = seededClinicId,
+    ) => {
       const id = uuidV1();
       createdIds.permissions.push(id);
       await testDb
         .insertInto("user_clinic_permissions")
         .values({
           id,
-          user_id: await insertUser(seededClinicId),
-          clinic_id: seededClinicId,
+          user_id: seededUserId,
+          clinic_id: clinicId,
           can_register_patients: true,
           ...timestamps,
         } as any)
@@ -366,14 +381,28 @@ describe("getDeltaPage against a real database", () => {
       return id;
     };
 
-    const oldPermissionId = await addPermission({
-      created_at: sql`now() - interval '30 days'`,
-      updated_at: sql`now() - interval '30 days'`,
-    });
-    const nullTsPermissionId = await addPermission({
-      created_at: null,
-      updated_at: null,
-    });
+    // The table's primary key is (user_id, clinic_id), so these rows need
+    // clinics other than the seeded one. Each row doubles as the caller's
+    // can_view_history grant on its clinic, so no separate grant is needed.
+    const secondClinicId = await insertClinic();
+    const thirdClinicId = await insertClinic();
+
+    const oldPermissionId = await addPermission(
+      {
+        created_at: sql`now() - interval '30 days'`,
+        updated_at: sql`now() - interval '30 days'`,
+        can_view_history: true,
+      },
+      secondClinicId,
+    );
+    const nullTsPermissionId = await addPermission(
+      {
+        created_at: null,
+        updated_at: null,
+        can_view_history: true,
+      },
+      thirdClinicId,
+    );
 
     const { seen } = await drain(3);
     expect(seen).toContain(oldPermissionId);

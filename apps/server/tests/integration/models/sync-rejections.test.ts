@@ -154,6 +154,24 @@ describe("persistClientChanges reports what the guard rejected", () => {
       } as any)
       .execute();
 
+    // User push authorization is scoped by can_register_patients / can_edit_records,
+    // so grant the caller provider-level permissions on the clinic (mirrors
+    // the rows User.API.create writes in production).
+    await testDb
+      .insertInto("user_clinic_permissions")
+      .values({
+        user_id: userId,
+        clinic_id: clinicId,
+        can_register_patients: true,
+        can_view_history: true,
+        can_edit_records: true,
+        can_delete_records: false,
+        is_clinic_admin: false,
+        created_at: sql`now()`,
+        updated_at: sql`now()`,
+      } as any)
+      .execute();
+
     caller = {
       user: { id: userId, name: "u", role: "provider", email: "u@t.com", clinic_id: clinicId },
       clinic: { id: clinicId, name: "Rejection Test Clinic" },
@@ -169,6 +187,11 @@ describe("persistClientChanges reports what the guard rejected", () => {
       await testDb.deleteFrom("appointments").where("id", "=", id).execute();
     for (const id of visitIds)
       await testDb.deleteFrom("visits").where("id", "=", id).execute();
+    for (const id of userIds)
+      await testDb
+        .deleteFrom("user_clinic_permissions")
+        .where("user_id", "=", id)
+        .execute();
     for (const id of userIds)
       await testDb.deleteFrom("users").where("id", "=", id).execute();
     for (const id of clinicIds)

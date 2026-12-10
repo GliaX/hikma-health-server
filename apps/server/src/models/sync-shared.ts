@@ -1,25 +1,25 @@
 import { sql, type AliasedRawBuilder } from "kysely";
 import { Logger } from "@hikmahealth/js-utils";
 import { civilDateFromLocalDate } from "@/lib/utils";
-import Patient from "./patient";
-import PatientAdditionalAttribute from "./patient-additional-attribute";
-import Clinic from "./clinic";
-import Visit from "./visit";
-import Event from "./event";
-import EventForm from "./event-form";
-import PatientRegistrationForm from "./patient-registration-form";
-import Appointment from "./appointment";
-import Prescription from "./prescription";
-import PatientVital from "./patient-vital";
-import PatientProblem from "./patient-problem";
-import ClinicDepartment from "./clinic-department";
-import DrugCatalogue from "./drug-catalogue";
-import ClinicInventory from "./clinic-inventory";
-import DispensingRecord from "./dispensing-records";
-import PrescriptionItem from "./prescription-items";
-import User from "./user";
-import Device from "./device";
-import DevicePinCode from "./device-pin-code";
+import Patient from "@/models/patient";
+import PatientAdditionalAttribute from "@/models/patient-additional-attribute";
+import Clinic from "@/models/clinic";
+import Visit from "@/models/visit";
+import Event from "@/models/event";
+import EventForm from "@/models/event-form";
+import PatientRegistrationForm from "@/models/patient-registration-form";
+import Appointment from "@/models/appointment";
+import Prescription from "@/models/prescription";
+import PatientVital from "@/models/patient-vital";
+import PatientProblem from "@/models/patient-problem";
+import ClinicDepartment from "@/models/clinic-department";
+import DrugCatalogue from "@/models/drug-catalogue";
+import ClinicInventory from "@/models/clinic-inventory";
+import DispensingRecord from "@/models/dispensing-records";
+import PrescriptionItem from "@/models/prescription-items";
+import User from "@/models/user";
+import Device from "@/models/device";
+import DevicePinCode from "@/models/device-pin-code";
 
 /**
  * These entities are synced to mobile. They should not contain information that is not needed for mobile use.
@@ -329,25 +329,50 @@ export const CLINIC_ARRAY_TABLES: Record<
   devices: { column: "clinic_ids", type: "pg_array" },
 };
 
+// Tables whose clinic association is indirect: records belong to a patient
+// (which has a primary clinic) or to a visit (which has a clinic).
+export const INDIRECT_PATIENT_TABLES: ReadonlySet<string> = new Set([
+  "events",
+  "patient_additional_attributes",
+  "patient_problems",
+]);
+
+export const INDIRECT_VISIT_TABLES: ReadonlySet<string> = new Set([
+  "patient_vitals",
+]);
+
 /**
- * Applies clinic-scoped filtering to a Kysely query builder for hub pulls.
- * Returns the query unchanged when clinicIds is null (non-hub peers).
+ * Applies clinic-scoped filtering to a Kysely query builder for sync pulls.
+ * Returns the query unchanged when clinicIds is null (unrestricted callers).
+ * An EMPTY clinicIds array fails closed: the caller has no clinic access and
+ * must see nothing.
  */
 export function applyClinicScope<Q>(
   query: Q,
   tableName: string,
   clinicIds: string[] | null,
+  includeNullClinic = false,
 ): Q {
-  if (!clinicIds || clinicIds.length === 0) return query;
+  if (clinicIds === null) return query;
+  // Empty scope = caller has no clinic access. Fail closed.
+  if (clinicIds.length === 0) return (query as any).where(sql`1=0`);
 
   // Clinics table: filter by id directly
   if (tableName === "clinics") {
     return (query as any).where("id", "in", clinicIds);
   }
 
-  // Simple column filter (clinic_id, primary_clinic_id, etc.)
+  // Simple column filter (clinic_id, primary_clinic_id, etc.). User peers
+  // also receive records with no clinic assignment (clients include
+  // unassigned records in their offline views).
   const clinicColumn = CLINIC_COLUMN_BY_TABLE[tableName];
   if (clinicColumn) {
+    if (includeNullClinic) {
+      const col = sql.ref(clinicColumn);
+      return (query as any).where(
+        sql`(${col} IN (${sql.join(clinicIds)}) OR ${col} IS NULL)`,
+      );
+    }
     return (query as any).where(clinicColumn, "in", clinicIds);
   }
 
@@ -368,6 +393,26 @@ export function applyClinicScope<Q>(
     );
   }
 
-  // No clinic association (e.g. patient_additional_attributes, events, drug_catalogue) — no filtering
+  // Indirect association: record belongs to a patient
+  if (INDIRECT_PATIENT_TABLES.has(tableName)) {
+    const scope = includeNullClinic
+      ? sql`primary_clinic_id IN (${sql.join(clinicIds)}) OR primary_clinic_id IS NULL`
+      : sql`primary_clinic_id IN (${sql.join(clinicIds)})`;
+    return (query as any).where(
+      sql`patient_id IN (SELECT id FROM patients WHERE ${scope})`,
+    );
+  }
+
+  // Indirect association: record belongs to a visit
+  if (INDIRECT_VISIT_TABLES.has(tableName)) {
+    const scope = includeNullClinic
+      ? sql`clinic_id IN (${sql.join(clinicIds)}) OR clinic_id IS NULL`
+      : sql`clinic_id IN (${sql.join(clinicIds)})`;
+    return (query as any).where(
+      sql`visit_id IN (SELECT id FROM visits WHERE ${scope})`,
+    );
+  }
+
+  // No clinic association (e.g. drug_catalogue) — no filtering
   return query;
 }

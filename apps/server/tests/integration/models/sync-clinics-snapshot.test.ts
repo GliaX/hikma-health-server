@@ -5,7 +5,7 @@
  * delivered regardless of how recent the client's watermark is.
  */
 
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterEach, beforeAll, afterAll } from "vitest";
 import { sql } from "kysely";
 import { v1 as uuidV1 } from "uuid";
 
@@ -14,6 +14,7 @@ import Sync from "@/models/sync";
 import type { RequestCaller } from "@/types";
 
 const createdClinicIds: string[] = [];
+const createdPermissionIds: string[] = [];
 
 const insertClinic = async (overrides: Record<string, unknown> = {}) => {
   const id = uuidV1();
@@ -33,19 +34,76 @@ const insertClinic = async (overrides: Record<string, unknown> = {}) => {
       ...overrides,
     })
     .execute();
+  // User callers are clinic-scoped by can_view_history, so grant the caller's
+  // user access to each clinic this test creates.
+  const permissionId = uuidV1();
+  createdPermissionIds.push(permissionId);
+  await testDb
+    .insertInto("user_clinic_permissions")
+    .values({
+      id: permissionId,
+      user_id: callerUserId,
+      clinic_id: id,
+      can_register_patients: true,
+      can_view_history: true,
+      can_edit_records: true,
+      can_delete_records: false,
+      is_clinic_admin: false,
+      created_at: sql`now()`,
+      updated_at: sql`now()`,
+    } as any)
+    .execute();
   return id;
 };
 
-const caller: RequestCaller = {
-  user: { id: uuidV1(), name: "Snapshot User", role: "provider" } as any,
-  clinic: { id: uuidV1(), name: "Snapshot Test Clinic" } as any,
-  token: "test-token",
-} as RequestCaller;
+/** The caller's user must exist as a row for permission lookups to resolve. */
+const callerUserId = uuidV1();
+
+let caller: RequestCaller;
+
+beforeAll(async () => {
+  await testDb
+    .insertInto("users")
+    .values({
+      id: callerUserId,
+      name: "Snapshot User",
+      role: "provider",
+      email: `snapshot-${callerUserId}@example.com`,
+      hashed_password: "not-a-real-hash",
+      instance_url: null,
+      clinic_id: null,
+      is_deleted: false,
+      created_at: sql`now()`,
+      updated_at: sql`now()`,
+      last_modified: sql`now()`,
+      server_created_at: sql`now()`,
+      deleted_at: null,
+    } as any)
+    .execute();
+  caller = {
+    user: { id: callerUserId, name: "Snapshot User", role: "provider" } as any,
+    clinic: { id: uuidV1(), name: "Snapshot Test Clinic" } as any,
+    token: "test-token",
+  } as RequestCaller;
+});
+
+afterAll(async () => {
+  await testDb
+    .deleteFrom("users")
+    .where("id", "=", callerUserId)
+    .execute();
+});
 
 /** A watermark far in the future — no delta bucket could match anything. */
 const FUTURE = Date.now() + 60 * 60 * 1000;
 
 afterEach(async () => {
+  // The caller's user owns only the rows this suite created.
+  await testDb
+    .deleteFrom("user_clinic_permissions")
+    .where("user_id", "=", callerUserId)
+    .execute();
+  createdPermissionIds.length = 0;
   for (const id of createdClinicIds) {
     await testDb.deleteFrom("clinics").where("id", "=", id).execute();
   }
