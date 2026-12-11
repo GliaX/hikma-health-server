@@ -38,6 +38,22 @@ jobs:
     runs-on: warp-ubuntu-latest-x64-4x
     permissions:
       contents: read
+    services:
+      # Integration tests need a real Postgres. Spin up an ephemeral instance
+      # so CI works even when the TEST_DATABASE_URL secret is not configured.
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: hikma
+          POSTGRES_PASSWORD: hikma_test
+          POSTGRES_DB: hikma_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - uses: actions/checkout@v4
 
@@ -53,10 +69,17 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Run migrations on test database
+        run: pnpm --filter @hikmahealth/database migrate-latest
+        env:
+          DATABASE_URL: postgres://hikma:hikma_test@localhost:5432/hikma_test
+          DB_SSL: "false"
+
       - name: Run tests
         run: pnpm exec just test-all
         env:
-          TEST_DATABASE_URL: ${{ secrets.TEST_DATABASE_URL }}
+          TEST_DATABASE_URL: ${{ secrets.TEST_DATABASE_URL || 'postgres://hikma:hikma_test@localhost:5432/hikma_test' }}
+          DB_SSL: "false"
 
   # Verifies vendor/ tracks vendor/vendor.toml — every mode = "sync" package
   # still matches its recorded tree_sha. See vendor/README.md for the policy.
