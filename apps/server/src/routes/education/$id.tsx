@@ -1,5 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { createServerFn } from "@tanstack/react-start";
+import { useEffect, useState } from "react";
+import { Logger } from "@hikmahealth/js-utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { LucideArrowLeft } from "lucide-react";
@@ -120,22 +122,39 @@ function RouteComponent() {
   );
 }
 
-function TipTapRenderer({ content }: { content: Record<string, unknown> }) {
-  const rawHtml = generateHTML(content as Parameters<typeof generateHTML>[0], [
-    StarterKit,
-    Image,
-    Youtube,
-    Table,
-    TableRow,
-    TableCell,
-    TableHeader,
-  ]);
+export function TipTapRenderer({ content }: { content: Record<string, unknown> }) {
+  // generateHTML needs a DOM, which does not exist during server rendering —
+  // calling it at render time crashed SSR ("window is not defined") and
+  // forced a full client-side re-render. Compute the sanitized HTML only
+  // after mounting instead; the article title/meta still render on the server.
+  const [html, setHtml] = useState<string | null>(null);
 
-  // Sanitize to prevent XSS from manipulated TipTap JSON stored in the database
-  const html = DOMPurify.sanitize(rawHtml, {
-    ADD_TAGS: ["iframe"],
-    ADD_ATTR: ["allowfullscreen", "frameborder", "src"],
-  });
+  useEffect(() => {
+    try {
+      const rawHtml = generateHTML(content as Parameters<typeof generateHTML>[0], [
+        StarterKit,
+        Image,
+        Youtube,
+        Table,
+        TableRow,
+        TableCell,
+        TableHeader,
+      ]);
+
+      // Sanitize to prevent XSS from manipulated TipTap JSON stored in the database
+      setHtml(
+        DOMPurify.sanitize(rawHtml, {
+          ADD_TAGS: ["iframe"],
+          ADD_ATTR: ["allowfullscreen", "frameborder", "src"],
+        }),
+      );
+    } catch (error) {
+      Logger.error({ msg: "Failed to render TipTap content:", error });
+      setHtml("");
+    }
+  }, [content]);
+
+  if (html === null || html === "") return null;
 
   return (
     <div
