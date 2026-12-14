@@ -96,8 +96,21 @@ namespace Report {
     if (range.type === "Fixed") {
       return { startAt: range.startAt, endAt: range.endAt };
     }
+    // The time_range column is untyped JSON at runtime: rows migrated from the
+    // fork line (or hand-crafted in the DB) can carry shapes outside this
+    // union, e.g. {"type":"AllTime"} or a Rolling range without windowDays.
+    // Fall back to "all time" instead of crashing the report detail view's
+    // server render with RangeError: Invalid time value
+    // (subDays(new Date(), undefined).toISOString()).
+    const windowDays = (range as { windowDays?: unknown }).windowDays;
+    if (typeof windowDays !== "number" || !Number.isFinite(windowDays)) {
+      return {
+        startAt: new Date(0).toISOString(),
+        endAt: new Date().toISOString(),
+      };
+    }
     return {
-      startAt: subDays(new Date(), range.windowDays).toISOString(),
+      startAt: subDays(new Date(), windowDays).toISOString(),
       endAt: new Date().toISOString(),
     };
   };
